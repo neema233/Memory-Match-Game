@@ -1,5 +1,7 @@
 from enum import Enum, auto
 import random
+import time
+from typing import Callable
 
 from memory_match.core.board import Board
 from memory_match.core.card import CardState
@@ -20,11 +22,19 @@ class Game:
     """Track player selections and matching progress for one game."""
 
     def __init__(
-        self, player: str, difficulty: Difficulty, *, rng: random.Random | None = None
+        self,
+        player: str,
+        difficulty: Difficulty,
+        *,
+        rng: random.Random | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._player = player
         self._difficulty = difficulty
         self._board = Board(difficulty, rng=rng)
+        self._clock = clock
+        self._started_at: float | None = None
+        self._completed_at: float | None = None
         self._open_cards: list[int] = []
         self._attempts = 0
         self._matched_pairs = 0
@@ -49,6 +59,18 @@ class Game:
     def attempts(self) -> int:
         """Return the number of completed two-card attempts."""
         return self._attempts
+
+    @property
+    def elapsed(self) -> float:
+        """Return elapsed time since the first valid selection."""
+        if self._started_at is None:
+            return 0.0
+        end_time = (
+            self._completed_at
+            if self._completed_at is not None
+            else self._clock()
+        )
+        return end_time - self._started_at
 
     @property
     def matched_pairs(self) -> int:
@@ -79,6 +101,8 @@ class Game:
         if self.board[index].state is not CardState.HIDDEN:
             return SelectOutcome.IGNORED
 
+        if self._started_at is None:
+            self._started_at = self._clock()
         self.board[index].reveal()
         self._open_cards.append(index)
         if len(self._open_cards) == 1:
@@ -108,5 +132,6 @@ class Game:
         self._matched_pairs += 1
         self._open_cards.clear()
         if self.is_complete:
+            self._completed_at = self._clock()
             return SelectOutcome.COMPLETED
         return SelectOutcome.MATCH
