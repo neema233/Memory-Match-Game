@@ -6,6 +6,7 @@ from typing import Callable
 from memory_match.core.board import Board
 from memory_match.core.card import CardState
 from memory_match.core.difficulty import Difficulty
+from memory_match.core.scoring import calculate_score
 
 
 class SelectOutcome(Enum):
@@ -71,6 +72,16 @@ class Game:
             else self._clock()
         )
         return end_time - self._started_at
+
+    @property
+    def score(self) -> int:
+        """Return the current score."""
+        return calculate_score(
+            self.difficulty,
+            self.matched_pairs,
+            self.attempts,
+            self.elapsed,
+        )
 
     @property
     def matched_pairs(self) -> int:
