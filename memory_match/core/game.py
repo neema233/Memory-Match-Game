@@ -6,6 +6,7 @@ from typing import Callable
 from memory_match.core.board import Board
 from memory_match.core.card import CardState
 from memory_match.core.difficulty import Difficulty
+from memory_match.core.result import GameResult
 from memory_match.core.scoring import calculate_score
 
 
@@ -128,6 +129,18 @@ class Game:
             self.board[index].hide()
         self._open_cards.clear()
         self._has_pending_mismatch = False
+
+    def result(self) -> GameResult:
+        """Return this game's result once every pair has been matched."""
+        if not self.is_complete:
+            raise ValueError("Game is not complete.")
+        return GameResult(
+            self.player,
+            self.difficulty,
+            self.attempts,
+            self.elapsed,
+            self.score,
+        )
 
     def _resolve_attempt(self) -> SelectOutcome:
         self._attempts += 1
