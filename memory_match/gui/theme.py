@@ -8,4 +8,4 @@ SPACING = 20
 MIN_WIDTH = 640
 MIN_HEIGHT = 480
 
-CARD_SYMBOLS = "αβγδεθλμπσφψω"
+CARD_SYMBOLS = "αβγδθλμπσφψω"

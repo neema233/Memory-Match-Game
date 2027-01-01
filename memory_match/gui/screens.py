@@ -1,9 +1,17 @@
+from collections.abc import Callable
 import tkinter as tk
 from tkinter import messagebox
 
+from memory_match.core.card import CardState
 from memory_match.core.difficulty import Difficulty
+from memory_match.core.game import Game, SelectOutcome
 from memory_match.core.player import clean_player_name
 from memory_match.gui import theme
+
+MISMATCH_HIDE_DELAY_MS = 800
+TIMER_REFRESH_DELAY_MS = 200
+COMPLETION_DELAY_MS = 600
+SECONDS_PER_MINUTE = 60
 
 
 class MenuScreen(tk.Frame):
@@ -158,12 +166,228 @@ class SetupScreen(tk.Frame):
         difficulty = Difficulty[self.difficulty.get()]
         self.error_label.configure(text="")
         self.master.show(
-            PlaceholderScreen,
-            title="Game",
-            back_screen=SetupScreen,
-            player=player,
-            difficulty=difficulty,
+            GameScreen,
+            game=Game(player, difficulty),
         )
+
+
+class GameScreen(tk.Frame):
+    """Display one game and forward player selections to its game model."""
+
+    def __init__(self, master: tk.Tk, game: Game) -> None:
+        super().__init__(master, background=theme.BACKGROUND)
+        self.game = game
+        self.card_buttons: list[tk.Button] = []
+        self._after_jobs: set[str] = set()
+        self._is_destroyed = False
+        self._first_card_index: int | None = None
+        self._mismatch_indexes: tuple[int, int] | None = None
+        self._stats = {
+            "Time": tk.StringVar(value="Time 00:00"),
+            "Attempts": tk.StringVar(value="Attempts 0"),
+            "Matched pairs": tk.StringVar(value="Matched pairs 0"),
+            "Remaining pairs": tk.StringVar(
+                value=f"Remaining pairs {game.difficulty.pairs}"
+            ),
+            "Score": tk.StringVar(value="Score 0"),
+        }
+        self._build()
+        self._schedule(TIMER_REFRESH_DELAY_MS, self._refresh_timer)
+
+    def _build(self) -> None:
+        self._build_header()
+        self._build_stats()
+        self._build_board()
+        self._build_actions()
+
+    def _build_header(self) -> None:
+        tk.Label(
+            self,
+            text=(
+                f"Player: {self.game.player}    "
+                f"Difficulty: {self.game.difficulty.label}"
+            ),
+            font=(theme.FONT_FAMILY, theme.FONT_SIZE, "bold"),
+            background=theme.BACKGROUND,
+        ).pack(fill="x", pady=(theme.SPACING, theme.SPACING // 2))
+
+    def _build_stats(self) -> None:
+        stats_frame = tk.Frame(self, background=theme.BACKGROUND)
+        stats_frame.pack(fill="x", padx=theme.SPACING)
+        for column, value in enumerate(self._stats.values()):
+            tk.Label(
+                stats_frame,
+                textvariable=value,
+                font=(theme.FONT_FAMILY, theme.FONT_SIZE),
+                background=theme.BACKGROUND,
+            ).grid(row=0, column=column, sticky="ew", padx=4)
+            stats_frame.grid_columnconfigure(column, weight=1)
+
+    def _build_board(self) -> None:
+        board_frame = tk.Frame(self, background=theme.BACKGROUND)
+        board_frame.pack(fill="both", expand=True, padx=theme.SPACING, pady=8)
+        for row in range(self.game.difficulty.rows):
+            board_frame.grid_rowconfigure(row, weight=1)
+        for column in range(self.game.difficulty.columns):
+            board_frame.grid_columnconfigure(column, weight=1)
+        for index in range(len(self.game.board)):
+            self._add_card_button(board_frame, index)
+
+    def _add_card_button(self, parent: tk.Frame, index: int) -> None:
+        button = tk.Button(
+            parent,
+            text="?",
+            command=lambda card_index=index: self._select_card(card_index),
+            font=(theme.FONT_FAMILY, theme.TITLE_FONT_SIZE, "bold"),
+            background=theme.ACCENT,
+            foreground="white",
+            activebackground=theme.ACCENT,
+            activeforeground="white",
+        )
+        button.grid(
+            row=index // self.game.difficulty.columns,
+            column=index % self.game.difficulty.columns,
+            sticky="nsew",
+            padx=4,
+            pady=4,
+        )
+        self.card_buttons.append(button)
+
+    def _build_actions(self) -> None:
+        actions = tk.Frame(self, background=theme.BACKGROUND)
+        actions.pack(fill="x", pady=(theme.SPACING // 2, theme.SPACING))
+        self._action_button(
+            actions,
+            "Restart",
+            lambda: self.master.show(
+                GameScreen,
+                game=Game(self.game.player, self.game.difficulty),
+            ),
+        ).pack(side="left", expand=True)
+        self._action_button(
+            actions,
+            "Main Menu",
+            lambda: self.master.show(MenuScreen),
+        ).pack(side="left", expand=True)
+
+    @staticmethod
+    def _action_button(
+        parent: tk.Frame, text: str, command: Callable[[], None]
+    ) -> tk.Button:
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            font=(theme.FONT_FAMILY, theme.BUTTON_FONT_SIZE),
+            background=theme.ACCENT,
+            foreground="white",
+            activebackground=theme.ACCENT,
+            activeforeground="white",
+            width=14,
+        )
+
+    def _select_card(self, index: int) -> None:
+        outcome = self.game.select(index)
+        if outcome is SelectOutcome.IGNORED:
+            return
+        self._refresh_stats()
+        if outcome is SelectOutcome.REVEALED:
+            self._first_card_index = index
+            self._render_card(index)
+        elif outcome is SelectOutcome.MATCH:
+            self._render_pair(index)
+        elif outcome is SelectOutcome.MISMATCH:
+            self._show_mismatch(index)
+        elif outcome is SelectOutcome.COMPLETED:
+            self._render_pair(index)
+            self._schedule(COMPLETION_DELAY_MS, self._show_completion)
+
+    def _show_mismatch(self, second_index: int) -> None:
+        if self._first_card_index is None:
+            raise RuntimeError("Mismatch outcome has no first card.")
+        self._mismatch_indexes = (self._first_card_index, second_index)
+        self._render_card(second_index)
+        self._schedule(MISMATCH_HIDE_DELAY_MS, self._hide_mismatch)
+
+    def _show_completion(self) -> None:
+        self.master.show(
+            PlaceholderScreen,
+            title="Game complete",
+            back_screen=MenuScreen,
+            button_text="Main Menu",
+        )
+
+    def _render_pair(self, second_index: int) -> None:
+        if self._first_card_index is None:
+            raise RuntimeError("Pair outcome has no first card.")
+        self._render_card(self._first_card_index)
+        self._render_card(second_index)
+        self._first_card_index = None
+
+    def _render_card(self, index: int) -> None:
+        card = self.game.board[index]
+        if card.state is CardState.HIDDEN:
+            text = "?"
+        else:
+            text = theme.CARD_SYMBOLS[card.value]
+            if card.state is CardState.MATCHED:
+                text += " ✓"
+        self.card_buttons[index].configure(text=text)
+
+    def _hide_mismatch(self) -> None:
+        if self._mismatch_indexes is None:
+            return
+        self.game.hide_mismatch()
+        for index in self._mismatch_indexes:
+            self._render_card(index)
+        self._mismatch_indexes = None
+        self._first_card_index = None
+        self._refresh_stats()
+
+    def _refresh_timer(self) -> None:
+        self._refresh_stats()
+        if not self.game.is_complete:
+            self._schedule(TIMER_REFRESH_DELAY_MS, self._refresh_timer)
+
+    def _refresh_stats(self) -> None:
+        elapsed_seconds = int(self.game.elapsed)
+        minutes, seconds = divmod(elapsed_seconds, SECONDS_PER_MINUTE)
+        self._stats["Time"].set(f"Time {minutes:02}:{seconds:02}")
+        self._stats["Attempts"].set(f"Attempts {self.game.attempts}")
+        self._stats["Matched pairs"].set(
+            f"Matched pairs {self.game.matched_pairs}"
+        )
+        self._stats["Remaining pairs"].set(
+            f"Remaining pairs {self.game.remaining_pairs}"
+        )
+        self._stats["Score"].set(f"Score {self.game.score}")
+
+    def _schedule(
+        self, delay_ms: int, callback: Callable[[], None]
+    ) -> str:
+        job_id = self.after(
+            delay_ms,
+            lambda: self._run_scheduled(job_id, callback),
+        )
+        self._after_jobs.add(job_id)
+        return job_id
+
+    def _run_scheduled(
+        self, job_id: str, callback: Callable[[], None]
+    ) -> None:
+        self._after_jobs.discard(job_id)
+        if not self._is_destroyed:
+            callback()
+
+    def destroy(self) -> None:
+        self._is_destroyed = True
+        for job_id in tuple(self._after_jobs):
+            try:
+                self.after_cancel(job_id)
+            except tk.TclError:
+                pass
+        self._after_jobs.clear()
+        super().destroy()
 
 
 class PlaceholderScreen(tk.Frame):
@@ -174,6 +398,7 @@ class PlaceholderScreen(tk.Frame):
         master: tk.Tk,
         title: str,
         back_screen: type[tk.Frame],
+        button_text: str = "Back",
         **kwargs: object,
     ) -> None:
         super().__init__(master, background=theme.BACKGROUND)
@@ -186,7 +411,7 @@ class PlaceholderScreen(tk.Frame):
         ).pack(pady=(theme.SPACING * 3, theme.SPACING))
         tk.Button(
             self,
-            text="Back",
+            text=button_text,
             command=lambda: master.show(back_screen),
             font=(theme.FONT_FAMILY, theme.BUTTON_FONT_SIZE),
             background=theme.ACCENT,
