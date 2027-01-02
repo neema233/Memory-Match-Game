@@ -10,11 +10,14 @@ from memory_match.gui.app import App
 from memory_match.core.card import CardState
 from memory_match.core.difficulty import Difficulty
 from memory_match.core.game import Game
+from memory_match.core.result import GameResult
 from memory_match.gui import screens
+from memory_match.storage.leaderboard import Leaderboard
 from memory_match.gui.screens import (
     GameScreen,
+    LeaderboardScreen,
     MenuScreen,
-    PlaceholderScreen,
+    ResultScreen,
     SetupScreen,
 )
 
@@ -58,6 +61,15 @@ def click_mismatch(screen):
     return first, second
 
 
+def finish_game(screen):
+    pairs = {}
+    for index, card in enumerate(screen.game.board):
+        pairs.setdefault(card.value, []).append(index)
+    for indexes in pairs.values():
+        screen.card_buttons[indexes[0]].invoke()
+        screen.card_buttons[indexes[1]].invoke()
+
+
 def test_menu_screen_opens(app):
     app.show(MenuScreen)
     assert isinstance(app._screen, MenuScreen)
@@ -69,23 +81,56 @@ def test_setup_screen_opens(app):
     assert app._screen.difficulty.get() == "EASY"
 
 
-def test_leaderboard_placeholder_opens(app):
-    app.show(
-        PlaceholderScreen,
-        title="Leaderboard",
-        back_screen=MenuScreen,
+def test_empty_leaderboard_opens_for_selected_difficulty(app, tmp_path):
+    app.leaderboard_path = tmp_path / "leaderboard.json"
+    screen = app.show(
+        LeaderboardScreen,
+        selected_difficulty=Difficulty.HARD,
     )
-    assert isinstance(app._screen, PlaceholderScreen)
+
+    assert isinstance(screen, LeaderboardScreen)
+    assert screen._difficulty.get() == "Hard"
+    assert screen._table.get_children() == ()
+    assert screen._status.get() == "No results for Hard yet."
 
 
-def test_start_placeholder_opens(app):
-    app.show(
-        PlaceholderScreen,
-        title="Game",
-        back_screen=SetupScreen,
-        player="Ada",
+def test_leaderboard_selector_loads_selected_difficulty(app, tmp_path):
+    app.leaderboard_path = tmp_path / "leaderboard.json"
+    Leaderboard(app.leaderboard_path).add(
+        GameResult("Ada", Difficulty.MEDIUM, 8, 20.0, 1350)
     )
-    assert isinstance(app._screen, PlaceholderScreen)
+    screen = app.show(LeaderboardScreen)
+
+    screen._selector.set("Medium")
+    screen._selector.event_generate("<<ComboboxSelected>>")
+    app.update()
+
+    assert screen._status.get() == ""
+    assert screen._table.item(screen._table.get_children()[0], "values") == (
+        "1",
+        "Ada",
+        "8",
+        "00:20",
+        "1350",
+    )
+
+
+def test_result_leaderboard_opens_for_result_difficulty(app, tmp_path):
+    app.leaderboard_path = tmp_path / "leaderboard.json"
+    result = GameResult("Ada", Difficulty.HARD, 12, 30.0, 1800)
+    screen = app.show(ResultScreen, result=result)
+    leaderboard_button = next(
+        nested
+        for child in screen.winfo_children()
+        for nested in child.winfo_children()
+        if isinstance(nested, tk.Button)
+        and nested.cget("text") == "Leaderboard"
+    )
+
+    leaderboard_button.invoke()
+
+    assert isinstance(app._screen, LeaderboardScreen)
+    assert app._screen._difficulty.get() == "Hard"
 
 
 def test_how_to_play_opens_message(monkeypatch, app):
@@ -112,7 +157,7 @@ def test_invalid_name_stays_on_setup(app):
     assert app._screen.error_label.cget("text")
 
 
-def test_valid_name_moves_to_placeholder(app):
+def test_valid_name_moves_to_game_screen(app):
     app.show(SetupScreen)
     app._screen.name_entry.delete(0, "end")
     app._screen.name_entry.insert(0, "Ada Lovelace")
@@ -208,20 +253,104 @@ def test_leaving_during_mismatch_delay_cancels_callbacks(app, destination):
     assert not screen._after_jobs
 
 
-def test_completion_shows_main_menu_placeholder(monkeypatch, app):
+def test_finishing_saves_one_result_and_shows_result_screen(
+    monkeypatch, app, tmp_path
+):
     monkeypatch.setattr(screens, "COMPLETION_DELAY_MS", 0)
+    app.leaderboard_path = tmp_path / "leaderboard.json"
     screen = create_game_screen(app)
-    pairs = {}
-    for index, card in enumerate(screen.game.board):
-        pairs.setdefault(card.value, []).append(index)
+    finish_game(screen)
 
-    for indexes in pairs.values():
-        screen.card_buttons[indexes[0]].invoke()
-        screen.card_buttons[indexes[1]].invoke()
+    saved_results = Leaderboard(app.leaderboard_path).top(Difficulty.EASY)
+    assert len(saved_results) == 1
     app.update()
 
-    assert isinstance(app._screen, PlaceholderScreen)
-    assert any(
-        isinstance(child, tk.Button) and child.cget("text") == "Main Menu"
+    assert isinstance(app._screen, ResultScreen)
+    assert app._screen.result.player == "Ada"
+    assert app._screen.result.difficulty is Difficulty.EASY
+    result_buttons = [
+        nested
         for child in app._screen.winfo_children()
+        for nested in child.winfo_children()
+        if isinstance(nested, tk.Button)
+    ]
+    assert {button.cget("text") for button in result_buttons} == {
+        "Play Again",
+        "New Game",
+        "Leaderboard",
+        "Main Menu",
+    }
+    play_again = next(
+        button
+        for button in result_buttons
+        if button.cget("text") == "Play Again"
     )
+    play_again.invoke()
+    assert isinstance(app._screen, GameScreen)
+    assert app._screen.game.player == "Ada"
+    assert app._screen.game.difficulty is Difficulty.EASY
+
+
+def test_leaving_during_result_delay_still_saves_once(
+    monkeypatch, app, tmp_path
+):
+    monkeypatch.setattr(screens, "COMPLETION_DELAY_MS", 10000)
+    app.leaderboard_path = tmp_path / "leaderboard.json"
+    screen = create_game_screen(app)
+    finish_game(screen)
+
+    assert len(Leaderboard(app.leaderboard_path).top(Difficulty.EASY)) == 1
+    app.show(MenuScreen)
+    app.update()
+
+    assert isinstance(app._screen, MenuScreen)
+    assert len(Leaderboard(app.leaderboard_path).top(Difficulty.EASY)) == 1
+
+
+def test_unfinished_game_does_not_save_result(app, tmp_path):
+    app.leaderboard_path = tmp_path / "leaderboard.json"
+    screen = create_game_screen(app)
+    screen.card_buttons[0].invoke()
+    app.show(MenuScreen)
+
+    assert not app.leaderboard_path.exists()
+
+
+def test_save_error_still_shows_result(monkeypatch, app, tmp_path):
+    monkeypatch.setattr(screens, "COMPLETION_DELAY_MS", 0)
+    app.leaderboard_path = tmp_path / "leaderboard.json"
+
+    def fail_save(_leaderboard, _result):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Leaderboard, "add", fail_save)
+    finish_game(create_game_screen(app))
+    app.update()
+
+    assert isinstance(app._screen, ResultScreen)
+    error_labels = [
+        child.cget("text")
+        for child in app._screen.winfo_children()
+        if isinstance(child, tk.Label)
+        and child.cget("text").startswith("Could not save result:")
+    ]
+    assert error_labels == ["Could not save result: disk full"]
+
+
+def test_leaderboard_read_error_shows_message_and_keeps_navigation(
+    monkeypatch, app
+):
+    def fail_read(_leaderboard, _difficulty, limit=10):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(Leaderboard, "top", fail_read)
+    screen = app.show(LeaderboardScreen)
+
+    assert screen._status.get() == "Could not read leaderboard: access denied"
+    main_menu_button = next(
+        child
+        for child in screen.winfo_children()
+        if isinstance(child, tk.Button)
+    )
+    main_menu_button.invoke()
+    assert isinstance(app._screen, MenuScreen)

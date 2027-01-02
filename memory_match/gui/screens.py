@@ -1,17 +1,44 @@
 from collections.abc import Callable
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 from memory_match.core.card import CardState
 from memory_match.core.difficulty import Difficulty
 from memory_match.core.game import Game, SelectOutcome
 from memory_match.core.player import clean_player_name
+from memory_match.core.result import GameResult
 from memory_match.gui import theme
+from memory_match.storage.leaderboard import Leaderboard
 
 MISMATCH_HIDE_DELAY_MS = 800
 TIMER_REFRESH_DELAY_MS = 200
 COMPLETION_DELAY_MS = 600
 SECONDS_PER_MINUTE = 60
+
+
+def _format_time(elapsed: float) -> str:
+    total_seconds = int(elapsed)
+    minutes, seconds = divmod(total_seconds, SECONDS_PER_MINUTE)
+    return f"{minutes:02}:{seconds:02}"
+
+
+def _action_button(
+    parent: tk.Frame,
+    text: str,
+    command: Callable[[], None],
+    width: int = 14,
+) -> tk.Button:
+    return tk.Button(
+        parent,
+        text=text,
+        command=command,
+        font=(theme.FONT_FAMILY, theme.BUTTON_FONT_SIZE),
+        background=theme.ACCENT,
+        foreground="white",
+        activebackground=theme.ACCENT,
+        activeforeground="white",
+        width=width,
+    )
 
 
 class MenuScreen(tk.Frame):
@@ -56,9 +83,8 @@ class MenuScreen(tk.Frame):
 
     def _leaderboard(self) -> None:
         self.master.show(
-            PlaceholderScreen,
-            title="Leaderboard",
-            back_screen=MenuScreen,
+            LeaderboardScreen,
+            selected_difficulty=Difficulty.EASY,
         )
 
     def _how_to_play(self) -> None:
@@ -182,6 +208,8 @@ class GameScreen(tk.Frame):
         self._is_destroyed = False
         self._first_card_index: int | None = None
         self._mismatch_indexes: tuple[int, int] | None = None
+        self._completion_handled = False
+        self._notice = tk.StringVar()
         self._stats = {
             "Time": tk.StringVar(value="Time 00:00"),
             "Attempts": tk.StringVar(value="Attempts 0"),
@@ -197,6 +225,7 @@ class GameScreen(tk.Frame):
     def _build(self) -> None:
         self._build_header()
         self._build_stats()
+        self._build_notice()
         self._build_board()
         self._build_actions()
 
@@ -222,6 +251,15 @@ class GameScreen(tk.Frame):
                 background=theme.BACKGROUND,
             ).grid(row=0, column=column, sticky="ew", padx=4)
             stats_frame.grid_columnconfigure(column, weight=1)
+
+    def _build_notice(self) -> None:
+        tk.Label(
+            self,
+            textvariable=self._notice,
+            font=(theme.FONT_FAMILY, theme.FONT_SIZE),
+            background=theme.BACKGROUND,
+            foreground=theme.ACCENT,
+        ).pack()
 
     def _build_board(self) -> None:
         board_frame = tk.Frame(self, background=theme.BACKGROUND)
@@ -256,7 +294,7 @@ class GameScreen(tk.Frame):
     def _build_actions(self) -> None:
         actions = tk.Frame(self, background=theme.BACKGROUND)
         actions.pack(fill="x", pady=(theme.SPACING // 2, theme.SPACING))
-        self._action_button(
+        _action_button(
             actions,
             "Restart",
             lambda: self.master.show(
@@ -264,27 +302,11 @@ class GameScreen(tk.Frame):
                 game=Game(self.game.player, self.game.difficulty),
             ),
         ).pack(side="left", expand=True)
-        self._action_button(
+        _action_button(
             actions,
             "Main Menu",
             lambda: self.master.show(MenuScreen),
         ).pack(side="left", expand=True)
-
-    @staticmethod
-    def _action_button(
-        parent: tk.Frame, text: str, command: Callable[[], None]
-    ) -> tk.Button:
-        return tk.Button(
-            parent,
-            text=text,
-            command=command,
-            font=(theme.FONT_FAMILY, theme.BUTTON_FONT_SIZE),
-            background=theme.ACCENT,
-            foreground="white",
-            activebackground=theme.ACCENT,
-            activeforeground="white",
-            width=14,
-        )
 
     def _select_card(self, index: int) -> None:
         outcome = self.game.select(index)
@@ -300,7 +322,7 @@ class GameScreen(tk.Frame):
             self._show_mismatch(index)
         elif outcome is SelectOutcome.COMPLETED:
             self._render_pair(index)
-            self._schedule(COMPLETION_DELAY_MS, self._show_completion)
+            self._complete_game()
 
     def _show_mismatch(self, second_index: int) -> None:
         if self._first_card_index is None:
@@ -309,12 +331,24 @@ class GameScreen(tk.Frame):
         self._render_card(second_index)
         self._schedule(MISMATCH_HIDE_DELAY_MS, self._hide_mismatch)
 
-    def _show_completion(self) -> None:
-        self.master.show(
-            PlaceholderScreen,
-            title="Game complete",
-            back_screen=MenuScreen,
-            button_text="Main Menu",
+    def _complete_game(self) -> None:
+        if self._completion_handled:
+            return
+        self._completion_handled = True
+        result = self.game.result()
+        save_error = None
+        try:
+            Leaderboard(self.master.leaderboard_path).add(result)
+        except OSError as error:
+            save_error = f"Could not save result: {error}"
+            self._notice.set(save_error)
+        self._schedule(
+            COMPLETION_DELAY_MS,
+            lambda: self.master.show(
+                ResultScreen,
+                result=result,
+                save_error=save_error,
+            ),
         )
 
     def _render_pair(self, second_index: int) -> None:
@@ -350,9 +384,7 @@ class GameScreen(tk.Frame):
             self._schedule(TIMER_REFRESH_DELAY_MS, self._refresh_timer)
 
     def _refresh_stats(self) -> None:
-        elapsed_seconds = int(self.game.elapsed)
-        minutes, seconds = divmod(elapsed_seconds, SECONDS_PER_MINUTE)
-        self._stats["Time"].set(f"Time {minutes:02}:{seconds:02}")
+        self._stats["Time"].set(f"Time {_format_time(self.game.elapsed)}")
         self._stats["Attempts"].set(f"Attempts {self.game.attempts}")
         self._stats["Matched pairs"].set(
             f"Matched pairs {self.game.matched_pairs}"
@@ -390,33 +422,197 @@ class GameScreen(tk.Frame):
         super().destroy()
 
 
-class PlaceholderScreen(tk.Frame):
-    """Provide a temporary screen until later steps add its real screen."""
+class ResultScreen(tk.Frame):
+    """Show a completed result and the available next steps."""
 
     def __init__(
         self,
         master: tk.Tk,
-        title: str,
-        back_screen: type[tk.Frame],
-        button_text: str = "Back",
-        **kwargs: object,
+        result: GameResult,
+        save_error: str | None = None,
     ) -> None:
         super().__init__(master, background=theme.BACKGROUND)
+        self.result = result
+        self._build(save_error)
+
+    def _build(self, save_error: str | None) -> None:
+        self._build_heading()
+        self._build_details(save_error)
+        self._build_actions()
+
+    def _build_heading(self) -> None:
         tk.Label(
             self,
-            text=title,
+            text="Game complete",
             font=(theme.FONT_FAMILY, theme.TITLE_FONT_SIZE, "bold"),
             background=theme.BACKGROUND,
             foreground=theme.ACCENT,
-        ).pack(pady=(theme.SPACING * 3, theme.SPACING))
-        tk.Button(
+        ).pack(pady=(theme.SPACING * 2, theme.SPACING))
+
+    def _build_details(self, save_error: str | None) -> None:
+        details = (
+            f"Player: {self.result.player}",
+            f"Difficulty: {self.result.difficulty.label}",
+            f"Attempts: {self.result.attempts}",
+            f"Time: {_format_time(self.result.elapsed)}",
+            f"Final score: {self.result.score}",
+        )
+        for detail in details:
+            tk.Label(
+                self,
+                text=detail,
+                font=(theme.FONT_FAMILY, theme.FONT_SIZE),
+                background=theme.BACKGROUND,
+            ).pack(pady=4)
+        tk.Label(
             self,
-            text=button_text,
-            command=lambda: master.show(back_screen),
-            font=(theme.FONT_FAMILY, theme.BUTTON_FONT_SIZE),
-            background=theme.ACCENT,
-            foreground="white",
-            activebackground=theme.ACCENT,
-            activeforeground="white",
-            width=12,
+            text=save_error or "",
+            font=(theme.FONT_FAMILY, theme.FONT_SIZE),
+            background=theme.BACKGROUND,
+            foreground=theme.ACCENT,
+        ).pack(pady=4)
+
+    def _build_actions(self) -> None:
+        actions = tk.Frame(self, background=theme.BACKGROUND)
+        actions.pack(fill="x", pady=theme.SPACING)
+        buttons = (
+            ("Play Again", self._play_again),
+            ("New Game", lambda: self.master.show(SetupScreen)),
+            ("Leaderboard", self._leaderboard),
+            ("Main Menu", lambda: self.master.show(MenuScreen)),
+        )
+        for text, command in buttons:
+            _action_button(actions, text, command, width=13).pack(
+                side="left", expand=True, padx=4
+            )
+
+    def _play_again(self) -> None:
+        self.master.show(
+            GameScreen,
+            game=Game(self.result.player, self.result.difficulty),
+        )
+
+    def _leaderboard(self) -> None:
+        self.master.show(
+            LeaderboardScreen,
+            selected_difficulty=self.result.difficulty,
+        )
+
+
+class LeaderboardScreen(tk.Frame):
+    """Show ranked results for the selected difficulty."""
+
+    def __init__(
+        self,
+        master: tk.Tk,
+        selected_difficulty: Difficulty = Difficulty.EASY,
+    ) -> None:
+        super().__init__(master, background=theme.BACKGROUND)
+        self._difficulty = tk.StringVar(value=selected_difficulty.label)
+        self._status = tk.StringVar()
+        self._build()
+        self._load_results()
+
+    def _build(self) -> None:
+        self._build_heading()
+        self._build_selector()
+        self._build_table()
+        self._build_status()
+        self._build_actions()
+
+    def _build_heading(self) -> None:
+        tk.Label(
+            self,
+            text="Leaderboard",
+            font=(theme.FONT_FAMILY, theme.TITLE_FONT_SIZE, "bold"),
+            background=theme.BACKGROUND,
+            foreground=theme.ACCENT,
+        ).pack(pady=(theme.SPACING, theme.SPACING // 2))
+
+    def _build_status(self) -> None:
+        tk.Label(
+            self,
+            textvariable=self._status,
+            font=(theme.FONT_FAMILY, theme.FONT_SIZE),
+            background=theme.BACKGROUND,
+            foreground=theme.ACCENT,
+        ).pack(pady=theme.SPACING // 2)
+
+    def _build_actions(self) -> None:
+        _action_button(
+            self,
+            "Main Menu",
+            lambda: self.master.show(MenuScreen),
         ).pack(pady=theme.SPACING)
+
+    def _build_selector(self) -> None:
+        self._selector = ttk.Combobox(
+            self,
+            textvariable=self._difficulty,
+            values=tuple(difficulty.label for difficulty in Difficulty),
+            state="readonly",
+            width=16,
+        )
+        self._selector.pack(pady=theme.SPACING // 2)
+        self._selector.bind("<<ComboboxSelected>>", self._load_results)
+
+    def _build_table(self) -> None:
+        columns = ("rank", "player", "attempts", "time", "score")
+        self._table = ttk.Treeview(
+            self,
+            columns=columns,
+            show="headings",
+            height=10,
+        )
+        headings = (
+            ("rank", "Rank", 60),
+            ("player", "Player", 180),
+            ("attempts", "Attempts", 100),
+            ("time", "Time", 100),
+            ("score", "Score", 100),
+        )
+        for column, title, width in headings:
+            self._table.heading(column, text=title)
+            self._table.column(column, width=width, anchor="center")
+        self._table.pack(fill="both", expand=True, padx=theme.SPACING)
+
+    def _load_results(self, event: tk.Event | None = None) -> None:
+        if event is not None and event.widget is not self._selector:
+            return
+        self._clear_table()
+        difficulty = self._selected_difficulty()
+        try:
+            results = Leaderboard(self.master.leaderboard_path).top(difficulty)
+        except OSError as error:
+            self._status.set(f"Could not read leaderboard: {error}")
+            return
+        self._display_results(difficulty, results)
+
+    def _clear_table(self) -> None:
+        for item in self._table.get_children():
+            self._table.delete(item)
+
+    def _selected_difficulty(self) -> Difficulty:
+        return next(
+            item for item in Difficulty if item.label == self._difficulty.get()
+        )
+
+    def _display_results(
+        self, difficulty: Difficulty, results: list[GameResult]
+    ) -> None:
+        if not results:
+            self._status.set(f"No results for {difficulty.label} yet.")
+            return
+        self._status.set("")
+        for rank, result in enumerate(results, start=1):
+            self._table.insert(
+                "",
+                "end",
+                values=(
+                    rank,
+                    result.player,
+                    result.attempts,
+                    _format_time(result.elapsed),
+                    result.score,
+                ),
+            )
