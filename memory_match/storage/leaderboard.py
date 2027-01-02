@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from typing import TextIO
 
 from memory_match.core.difficulty import Difficulty
 from memory_match.core.result import GameResult
@@ -48,15 +49,29 @@ class Leaderboard:
             self._backup_damaged_file()
             return []
 
+        data = self._parse_records(content)
+        if data is None:
+            self._backup_damaged_file()
+            return []
+        records, damaged = self._validated_records(data)
+        if damaged:
+            self._backup_damaged_file()
+        return records
+
+    @staticmethod
+    def _parse_records(content: str) -> list[object] | None:
         try:
             data = json.loads(content)
         except json.JSONDecodeError:
-            self._backup_damaged_file()
-            return []
+            return None
         if not isinstance(data, list):
-            self._backup_damaged_file()
-            return []
+            return None
+        return data
 
+    @staticmethod
+    def _validated_records(
+        data: list[object],
+    ) -> tuple[list[GameResult], bool]:
         records: list[GameResult] = []
         damaged = False
         for item in data:
@@ -66,9 +81,7 @@ class Leaderboard:
                 records.append(GameResult.from_dict(item))
             except ValueError:
                 damaged = True
-        if damaged:
-            self._backup_damaged_file()
-        return records
+        return records, damaged
 
     def _backup_damaged_file(self) -> None:
         backup_path = self._path.with_suffix(self._path.suffix + ".bak")
@@ -76,6 +89,14 @@ class Leaderboard:
 
     def _save(self, records: list[GameResult]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = self._write_temporary_file(records)
+        try:
+            os.replace(temporary_path, self._path)
+        finally:
+            if os.path.exists(temporary_path):
+                os.unlink(temporary_path)
+
+    def _write_temporary_file(self, records: list[GameResult]) -> str:
         temporary_path: str | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -87,14 +108,23 @@ class Leaderboard:
                 delete=False,
             ) as temporary_file:
                 temporary_path = temporary_file.name
-                json.dump(
-                    [record.to_dict() for record in records],
-                    temporary_file,
-                    ensure_ascii=False,
-                    indent=2,
-                )
-                temporary_file.write("\n")
-            os.replace(temporary_path, self._path)
-        finally:
+                self._write_records(temporary_file, records)
+        except (OSError, TypeError, UnicodeError):
             if temporary_path is not None and os.path.exists(temporary_path):
                 os.unlink(temporary_path)
+            raise
+        if temporary_path is None:
+            raise RuntimeError("Temporary leaderboard file was not created.")
+        return temporary_path
+
+    @staticmethod
+    def _write_records(
+        temporary_file: TextIO, records: list[GameResult]
+    ) -> None:
+        json.dump(
+            [record.to_dict() for record in records],
+            temporary_file,
+            ensure_ascii=False,
+            indent=2,
+        )
+        temporary_file.write("\n")

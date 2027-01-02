@@ -70,9 +70,44 @@ def finish_game(screen):
         screen.card_buttons[indexes[1]].invoke()
 
 
+def find_button(parent, label):
+    for child in parent.winfo_children():
+        if isinstance(child, tk.Button) and child.cget("text") == label:
+            return child
+        if hasattr(child, "winfo_children"):
+            found = find_button(child, label)
+            if found is not None:
+                return found
+    return None
+
+
 def test_menu_screen_opens(app):
     app.show(MenuScreen)
     assert isinstance(app._screen, MenuScreen)
+
+
+def test_menu_actions_open_setup_and_leaderboard(app, tmp_path):
+    app.leaderboard_path = tmp_path / "leaderboard.json"
+    screen = app.show(MenuScreen)
+
+    assert find_button(screen, "Exit") is not None
+    find_button(screen, "New Game").invoke()
+    assert isinstance(app._screen, SetupScreen)
+
+    screen = app.show(MenuScreen)
+    find_button(screen, "Leaderboard").invoke()
+    assert isinstance(app._screen, LeaderboardScreen)
+
+
+def test_menu_exit_calls_window_destroy(monkeypatch, app):
+    destroyed = []
+    monkeypatch.setattr(app, "destroy", lambda: destroyed.append(True))
+    screen = app.show(MenuScreen)
+
+    find_button(screen, "Exit").invoke()
+
+    assert destroyed == [True]
+    monkeypatch.undo()
 
 
 def test_setup_screen_opens(app):
@@ -133,6 +168,18 @@ def test_result_leaderboard_opens_for_result_difficulty(app, tmp_path):
     assert app._screen._difficulty.get() == "Hard"
 
 
+def test_result_new_game_and_main_menu_actions(app):
+    result = GameResult("Ada", Difficulty.MEDIUM, 8, 20.0, 1350)
+    screen = app.show(ResultScreen, result=result)
+
+    find_button(screen, "New Game").invoke()
+    assert isinstance(app._screen, SetupScreen)
+
+    screen = app.show(ResultScreen, result=result)
+    find_button(screen, "Main Menu").invoke()
+    assert isinstance(app._screen, MenuScreen)
+
+
 def test_how_to_play_opens_message(monkeypatch, app):
     app.show(MenuScreen)
     shown = []
@@ -174,6 +221,49 @@ def test_game_screen_builds_difficulty_sized_board_and_stats(app):
     expected_cards = Difficulty.EASY.rows * Difficulty.EASY.columns
     assert len(screen.card_buttons) == expected_cards
     assert screen._stats["Remaining pairs"].get() == "Remaining pairs 6"
+
+
+def test_game_screen_refreshes_all_stats_from_game_state(app):
+    now = [10.0]
+    game = Game(
+        "Ada",
+        Difficulty.EASY,
+        rng=random.Random(0),
+        clock=lambda: now[0],
+    )
+    screen = app.show(GameScreen, game=game)
+    first = 0
+    second = next(
+        index
+        for index in range(1, len(game.board))
+        if game.board[index].value == game.board[first].value
+    )
+
+    screen.card_buttons[first].invoke()
+    screen.card_buttons[second].invoke()
+    now[0] += 65
+    screen._refresh_timer()
+
+    assert screen._stats["Time"].get() == "Time 01:05"
+    assert screen._stats["Attempts"].get() == "Attempts 1"
+    assert screen._stats["Matched pairs"].get() == "Matched pairs 1"
+    assert screen._stats["Remaining pairs"].get() == "Remaining pairs 5"
+    assert screen._stats["Score"].get() == f"Score {game.score}"
+
+
+def test_game_controls_restart_and_return_to_menu(app):
+    screen = create_game_screen(app)
+    screen.card_buttons[0].invoke()
+
+    find_button(screen, "Restart").invoke()
+    restarted = app._screen
+    assert isinstance(restarted, GameScreen)
+    assert restarted.game.attempts == 0
+    assert restarted.game.elapsed == 0
+    assert all(card.state is CardState.HIDDEN for card in restarted.game.board)
+
+    find_button(restarted, "Main Menu").invoke()
+    assert isinstance(app._screen, MenuScreen)
 
 
 def test_mismatch_hides_after_configured_delay(monkeypatch, app):
@@ -268,6 +358,19 @@ def test_finishing_saves_one_result_and_shows_result_screen(
     assert isinstance(app._screen, ResultScreen)
     assert app._screen.result.player == "Ada"
     assert app._screen.result.difficulty is Difficulty.EASY
+    minutes, seconds = divmod(int(screen.game.elapsed), 60)
+    displayed_details = {
+        child.cget("text")
+        for child in app._screen.winfo_children()
+        if isinstance(child, tk.Label)
+    }
+    assert {
+        "Player: Ada",
+        "Difficulty: Easy",
+        f"Attempts: {screen.game.attempts}",
+        f"Time: {minutes:02}:{seconds:02}",
+        f"Final score: {screen.game.score}",
+    }.issubset(displayed_details)
     result_buttons = [
         nested
         for child in app._screen.winfo_children()

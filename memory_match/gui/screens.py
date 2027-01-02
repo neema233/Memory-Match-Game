@@ -14,6 +14,21 @@ MISMATCH_HIDE_DELAY_MS = 800
 TIMER_REFRESH_DELAY_MS = 200
 COMPLETION_DELAY_MS = 600
 SECONDS_PER_MINUTE = 60
+SMALL_PADDING = 4
+BOARD_VERTICAL_PADDING = 8
+MENU_BUTTON_WIDTH = 16
+FORM_BUTTON_WIDTH = 12
+PLAYER_ENTRY_WIDTH = 24
+RESULT_BUTTON_WIDTH = 13
+STANDARD_BUTTON_WIDTH = 14
+LEADERBOARD_ROW_COUNT = 10
+LEADERBOARD_COLUMNS = (
+    ("rank", "Rank", 60),
+    ("player", "Player", 180),
+    ("attempts", "Attempts", 100),
+    ("time", "Time", 100),
+    ("score", "Score", 100),
+)
 
 
 def _format_time(elapsed: float) -> str:
@@ -26,7 +41,7 @@ def _action_button(
     parent: tk.Frame,
     text: str,
     command: Callable[[], None],
-    width: int = 14,
+    width: int = STANDARD_BUTTON_WIDTH,
 ) -> tk.Button:
     return tk.Button(
         parent,
@@ -49,6 +64,10 @@ class MenuScreen(tk.Frame):
         self._build()
 
     def _build(self) -> None:
+        self._build_heading()
+        self._build_actions()
+
+    def _build_heading(self) -> None:
         tk.Label(
             self,
             text="Memory Match",
@@ -57,6 +76,7 @@ class MenuScreen(tk.Frame):
             foreground=theme.ACCENT,
         ).pack(pady=(theme.SPACING * 3, theme.SPACING))
 
+    def _build_actions(self) -> None:
         button_frame = tk.Frame(self, background=theme.BACKGROUND)
         button_frame.pack(pady=theme.SPACING)
         buttons = (
@@ -66,16 +86,11 @@ class MenuScreen(tk.Frame):
             ("Exit", self.master.destroy),
         )
         for text, command in buttons:
-            tk.Button(
+            _action_button(
                 button_frame,
-                text=text,
-                command=command,
-                font=(theme.FONT_FAMILY, theme.BUTTON_FONT_SIZE),
-                background=theme.ACCENT,
-                foreground="white",
-                activebackground=theme.ACCENT,
-                activeforeground="white",
-                width=16,
+                text,
+                command,
+                width=MENU_BUTTON_WIDTH,
             ).pack(pady=theme.SPACING // 2)
 
     def _new_game(self) -> None:
@@ -105,6 +120,11 @@ class SetupScreen(tk.Frame):
         self._build()
 
     def _build(self) -> None:
+        self._build_heading()
+        self._build_form()
+        self._build_actions()
+
+    def _build_heading(self) -> None:
         tk.Label(
             self,
             text="New Game",
@@ -113,8 +133,13 @@ class SetupScreen(tk.Frame):
             foreground=theme.ACCENT,
         ).pack(pady=(theme.SPACING * 2, theme.SPACING))
 
+    def _build_form(self) -> None:
         form = tk.Frame(self, background=theme.BACKGROUND)
         form.pack(padx=theme.SPACING, pady=theme.SPACING)
+        self._build_name_fields(form)
+        self._build_difficulty(form)
+
+    def _build_name_fields(self, form: tk.Frame) -> None:
         tk.Label(
             form,
             text="Player name",
@@ -124,7 +149,7 @@ class SetupScreen(tk.Frame):
         self.name_entry = tk.Entry(
             form,
             font=(theme.FONT_FAMILY, theme.FONT_SIZE),
-            width=24,
+            width=PLAYER_ENTRY_WIDTH,
         )
         self.name_entry.pack(pady=(theme.SPACING // 2, theme.SPACING // 3))
         self.name_entry.bind("<Return>", self._start_from_enter)
@@ -139,6 +164,7 @@ class SetupScreen(tk.Frame):
         )
         self.error_label.pack(anchor="w")
 
+    def _build_difficulty(self, form: tk.Frame) -> None:
         difficulty_frame = tk.Frame(form, background=theme.BACKGROUND)
         difficulty_frame.pack(pady=theme.SPACING)
         for difficulty in Difficulty:
@@ -153,29 +179,20 @@ class SetupScreen(tk.Frame):
                 selectcolor=theme.ACCENT,
             ).pack(side="left", padx=theme.SPACING // 2)
 
+    def _build_actions(self) -> None:
         actions = tk.Frame(self, background=theme.BACKGROUND)
         actions.pack(pady=theme.SPACING)
-        tk.Button(
+        _action_button(
             actions,
-            text="Start",
-            command=self._start,
-            font=(theme.FONT_FAMILY, theme.BUTTON_FONT_SIZE),
-            background=theme.ACCENT,
-            foreground="white",
-            activebackground=theme.ACCENT,
-            activeforeground="white",
-            width=12,
+            "Start",
+            self._start,
+            width=FORM_BUTTON_WIDTH,
         ).pack(side="left", padx=theme.SPACING // 2)
-        tk.Button(
+        _action_button(
             actions,
-            text="Back",
-            command=lambda: self.master.show(MenuScreen),
-            font=(theme.FONT_FAMILY, theme.BUTTON_FONT_SIZE),
-            background=theme.ACCENT,
-            foreground="white",
-            activebackground=theme.ACCENT,
-            activeforeground="white",
-            width=12,
+            "Back",
+            lambda: self.master.show(MenuScreen),
+            width=FORM_BUTTON_WIDTH,
         ).pack(side="left", padx=theme.SPACING // 2)
 
     def _start_from_enter(self, event: tk.Event) -> str:
@@ -249,7 +266,12 @@ class GameScreen(tk.Frame):
                 textvariable=value,
                 font=(theme.FONT_FAMILY, theme.FONT_SIZE),
                 background=theme.BACKGROUND,
-            ).grid(row=0, column=column, sticky="ew", padx=4)
+            ).grid(
+                row=0,
+                column=column,
+                sticky="ew",
+                padx=SMALL_PADDING,
+            )
             stats_frame.grid_columnconfigure(column, weight=1)
 
     def _build_notice(self) -> None:
@@ -263,7 +285,12 @@ class GameScreen(tk.Frame):
 
     def _build_board(self) -> None:
         board_frame = tk.Frame(self, background=theme.BACKGROUND)
-        board_frame.pack(fill="both", expand=True, padx=theme.SPACING, pady=8)
+        board_frame.pack(
+            fill="both",
+            expand=True,
+            padx=theme.SPACING,
+            pady=BOARD_VERTICAL_PADDING,
+        )
         for row in range(self.game.difficulty.rows):
             board_frame.grid_rowconfigure(row, weight=1)
         for column in range(self.game.difficulty.columns):
@@ -286,8 +313,8 @@ class GameScreen(tk.Frame):
             row=index // self.game.difficulty.columns,
             column=index % self.game.difficulty.columns,
             sticky="nsew",
-            padx=4,
-            pady=4,
+            padx=SMALL_PADDING,
+            pady=SMALL_PADDING,
         )
         self.card_buttons.append(button)
 
@@ -463,14 +490,17 @@ class ResultScreen(tk.Frame):
                 text=detail,
                 font=(theme.FONT_FAMILY, theme.FONT_SIZE),
                 background=theme.BACKGROUND,
-            ).pack(pady=4)
+            ).pack(pady=SMALL_PADDING)
+        self._build_save_error(save_error)
+
+    def _build_save_error(self, save_error: str | None) -> None:
         tk.Label(
             self,
             text=save_error or "",
             font=(theme.FONT_FAMILY, theme.FONT_SIZE),
             background=theme.BACKGROUND,
             foreground=theme.ACCENT,
-        ).pack(pady=4)
+        ).pack(pady=SMALL_PADDING)
 
     def _build_actions(self) -> None:
         actions = tk.Frame(self, background=theme.BACKGROUND)
@@ -482,8 +512,15 @@ class ResultScreen(tk.Frame):
             ("Main Menu", lambda: self.master.show(MenuScreen)),
         )
         for text, command in buttons:
-            _action_button(actions, text, command, width=13).pack(
-                side="left", expand=True, padx=4
+            _action_button(
+                actions,
+                text,
+                command,
+                width=RESULT_BUTTON_WIDTH,
+            ).pack(
+                side="left",
+                expand=True,
+                padx=SMALL_PADDING,
             )
 
     def _play_again(self) -> None:
@@ -562,16 +599,9 @@ class LeaderboardScreen(tk.Frame):
             self,
             columns=columns,
             show="headings",
-            height=10,
+            height=LEADERBOARD_ROW_COUNT,
         )
-        headings = (
-            ("rank", "Rank", 60),
-            ("player", "Player", 180),
-            ("attempts", "Attempts", 100),
-            ("time", "Time", 100),
-            ("score", "Score", 100),
-        )
-        for column, title, width in headings:
+        for column, title, width in LEADERBOARD_COLUMNS:
             self._table.heading(column, text=title)
             self._table.column(column, width=width, anchor="center")
         self._table.pack(fill="both", expand=True, padx=theme.SPACING)
